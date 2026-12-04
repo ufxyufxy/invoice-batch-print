@@ -55,6 +55,8 @@ static int copy_number(const char *p, char *out, size_t cap)
         char c = *p;
         if ((c >= '0' && c <= '9') || c == '.' || c == ',' || c == '-') {
             out[n++] = (c == ',') ? ' ' : c;
+        } else if (c == ' ' || c == '\t') {
+            /* OCR 常在数字间插空格，跳过 */
         } else if (n > 0) {
             break;
         }
@@ -85,6 +87,7 @@ static int copy_label_value(const char *p, char *out, size_t cap)
                 !strncmp(p, "开户行", 9) || !strncmp(p, "电话", 6) ||
                 !strncmp(p, "销售方", 9) || !strncmp(p, "购买方", 9) ||
                 !strncmp(p, "密码区", 9) || !strncmp(p, "密码", 6) ||
+                !strncmp(p, "密", 3) ||
                 !strncmp(p, "校验", 6) || !strncmp(p, "计费", 6) ||
                 !strncmp(p, "票据", 6) || !strncmp(p, "机器编号", 12) ||
                 !strncmp(p, "备注", 6) || !strncmp(p, "收款人", 9) ||
@@ -274,6 +277,9 @@ static int clean_name(const char *src, char *out, size_t cap)
         "管理局", "税务局", "政府", "超市", "商场", "药房"
     };
     if (!src) return 0;
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n' ||
+           *src == '.' || *src == '-' || *src == '_') src++;
+    while (!strncmp(src, "．", 3) || !strncmp(src, "·", 2)) src += 3;
     while (*src && n + 1 < cap) {
         if (*src == ' ' || *src == '\t' || *src == '\n' || *src == '\r') {
             const char *nxt = src;
@@ -522,6 +528,67 @@ static int range_has(const char *s, const char *e, const char *kw)
 }
 
 /* 一次性提取 价税合计 / 不含税金额 / 税额，并做交叉校验与推导 */
+/* 中文大写金额：贰佰肆拾陆圆肆角叁分 -> 246.43（OCR 数字误识别时作为权威值） */
+static int parse_cn_amount(const char *p, double *out)
+{
+    double total = 0.0, section = 0.0;
+    int number = 0, seen = 0;
+    while (*p) {
+        int v = -1, unit = 0;
+        if (!strncmp(p, "零", 3)) { number = 0; p += 3; continue; }
+        if (!strncmp(p, "壹", 3)) v = 1;
+        else if (!strncmp(p, "贰", 3) || !strncmp(p, "貳", 3)) v = 2;
+        else if (!strncmp(p, "叁", 3) || !strncmp(p, "參", 3)) v = 3;
+        else if (!strncmp(p, "肆", 3)) v = 4;
+        else if (!strncmp(p, "伍", 3)) v = 5;
+        else if (!strncmp(p, "陆", 3) || !strncmp(p, "陸", 3)) v = 6;
+        else if (!strncmp(p, "柒", 3)) v = 7;
+        else if (!strncmp(p, "捌", 3)) v = 8;
+        else if (!strncmp(p, "玖", 3)) v = 9;
+        if (v >= 0) { number = v; seen = 1; p += 3; continue; }
+        if (!strncmp(p, "拾", 3)) unit = 10;
+        else if (!strncmp(p, "佰", 3)) unit = 100;
+        else if (!strncmp(p, "仟", 3)) unit = 1000;
+        if (unit) {
+            if (!number) number = 1;
+            section += number * unit;
+            number = 0;
+            seen = 1;
+            p += 3;
+            continue;
+        }
+        if (!strncmp(p, "万", 3)) {
+            section = (section + number) * 10000.0;
+            total += section;
+            section = 0; number = 0;
+            seen = 1;
+            p += 3;
+            continue;
+        }
+        if (!strncmp(p, "亿", 3)) {
+            total = (total + section + number) * 100000000.0;
+            section = 0; number = 0;
+            seen = 1;
+            p += 3;
+            continue;
+        }
+        if (!strncmp(p, "圆", 3) || !strncmp(p, "元", 3)) {
+            total += section + number;
+            section = 0; number = 0;
+            p += 3;
+            continue;
+        }
+        if (!strncmp(p, "角", 3)) { total += number * 0.1; number = 0; p += 3; continue; }
+        if (!strncmp(p, "分", 3)) { total += number * 0.01; number = 0; break; }
+        p++;
+    }
+    if (seen && total > 0.0 && total < 1000000000.0) {
+        *out = total;
+        return 1;
+    }
+    return 0;
+}
+
 static void match_amounts(const char *text, InvoiceFields *f)
 {
     char *c = compact_text(text, 1);      /* 去空格，保留换行 */
@@ -659,6 +726,16 @@ static void match_amounts(const char *text, InvoiceFields *f)
             (strstr(c, "\xe5\x85\x8d\xe7\xa8\x8e") ||       /* 免税 */
              strstr(c, "\xe4\xb8\x8d\xe5\xbe\x81\xe7\xa8\x8e"))) {  /* 不征税 */
             net = total; tax = 0; have_net = have_tax = 1;
+        }
+    }
+    /* OCR 数字可能误识别，中文大写金额优先 */
+    {
+        const char *cn = strstr(c, "大写");
+        double cv;
+        if (!cn) cn = strstr(c, "价税合计");
+        if (cn && parse_cn_amount(cn, &cv)) {
+            total = cv;
+            have_total = 1;
         }
     }
     /* 含税金额优先：不含税 + 税额 能对上时，确保 amount 是价税合计 */
