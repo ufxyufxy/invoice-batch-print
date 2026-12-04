@@ -17,7 +17,10 @@
 
 ## 下载
 
-直接使用 `dist/电子发票批量排版打印.exe`，双击运行。配置保存在 EXE 同目录的 `invoice-xp.ini`。
+- Release 下载：https://github.com/ufxyufxy/invoice-batch-print/releases/latest
+- 直接使用仓库内 `dist/电子发票批量排版打印.exe`，双击运行。
+
+配置保存在 EXE 同目录的 `invoice-xp.ini`。
 
 完整说明见 [使用说明.txt](使用说明.txt)。
 
