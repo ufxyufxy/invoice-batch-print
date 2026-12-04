@@ -1,6 +1,7 @@
 /* 发票字段提取：PDF 走 MuPDF 文本层，OFD 走结构化 XML。 */
 #include "app.h"
 #include "extract.h"
+#include "ocr_win.h"
 #include "ofd_util.h"
 #include <windows.h>
 #include <ctype.h>
@@ -427,8 +428,16 @@ static void match_line_number(const char *text, const char *kw, char *out, size_
     h = strstr(c, kw);
     if (h) {
         const char *p = h + strlen(kw);
+        int found = 0;
         while (*p && *p != '\n' && *p != '\r' && !((*p >= '0' && *p <= '9'))) p++;
-        if (!copy_number(p, out, cap)) out[0] = 0;
+        if (*p >= '0' && *p <= '9') found = 1;
+        if (!found) {
+            while (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t') p++;
+            while (*p && *p != '\n' && *p != '\r' && !((*p >= '0' && *p <= '9'))) p++;
+            if (*p >= '0' && *p <= '9') found = 1;
+        }
+        if (found && copy_number(p, out, cap)) { free(c); return; }
+        out[0] = 0;
     }
     free(c);
 }
@@ -1193,6 +1202,12 @@ static char *collect_ofd_text(const wchar_t *wpath, int page)
     return result;
 }
 
+static int needs_ocr(const InvoiceFields *f)
+{
+    return !f->invoice_no[0] && !f->invoice_code[0] && !f->date[0] &&
+           !f->has_amount && !f->buyer[0] && !f->seller[0];
+}
+
 int extract_fields(fz_context *ctx, Source *src, int page, InvoiceFields *out)
 {
     char *text = NULL;
@@ -1206,12 +1221,27 @@ int extract_fields(fz_context *ctx, Source *src, int page, InvoiceFields *out)
     if (src->type == SRC_PDF) text = collect_pdf_text(ctx, src, page, &geom);
     else if (src->type == SRC_OFD) text = collect_ofd_text(src->wpath, page);
 
-    if (!text) return 0;
-    match_fields(text, out, src->type == SRC_PDF);
-    if (src->type == SRC_PDF) {
-        if (geom.buyer[0]) { strncpy(out->buyer, geom.buyer, sizeof(out->buyer) - 1); out->buyer[sizeof(out->buyer) - 1] = 0; }
-        if (geom.seller[0]) { strncpy(out->seller, geom.seller, sizeof(out->seller) - 1); out->seller[sizeof(out->seller) - 1] = 0; }
+    if (text) {
+        match_fields(text, out, src->type == SRC_PDF);
+        if (src->type == SRC_PDF) {
+            if (geom.buyer[0]) { strncpy(out->buyer, geom.buyer, sizeof(out->buyer) - 1); out->buyer[sizeof(out->buyer) - 1] = 0; }
+            if (geom.seller[0]) { strncpy(out->seller, geom.seller, sizeof(out->seller) - 1); out->seller[sizeof(out->seller) - 1] = 0; }
+        }
     }
+
+    /* Win10+：文字层缺失或关键字段全空时，用系统 OCR 兜底 */
+    if ((!text || needs_ocr(out)) &&
+        (src->type == SRC_PDF || src->type == SRC_IMAGE) && ocr_win_supported()) {
+        char *ocr = ocr_win_extract_text(ctx, src, page);
+        if (ocr && ocr[0]) {
+            free(text);
+            text = ocr;
+            field_clear(out);
+            match_fields(text, out, 1);
+        }
+    }
+
+    if (!text) return 0;
     out->kind = classify_text(text);
     out->check_ok = invoice_check_amounts(out);
     out->extracted = 1;

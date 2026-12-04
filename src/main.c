@@ -1011,7 +1011,8 @@ static void show_about(void)
         L"免费使用，单文件绿色版。\n"
         L"联系方式：ufxy@msn.com\n"
         L"项目地址：https://github.com/ufxyufxy/invoice-batch-print\n\n"
-        L"支持 PDF / OFD / 图片 / 数电票 XML 排版、打印、台账与批量重命名。";
+        L"支持 PDF / OFD / 图片 / 数电票 XML 排版、打印、台账与批量重命名。\n"
+        L"Windows 10/11 可用系统 OCR 识别扫描件；Windows XP 不支持 OCR。";
     MessageBoxW(g_hwnd, msg, L"关于", MB_ICONINFORMATION | MB_OK);
 }
 
